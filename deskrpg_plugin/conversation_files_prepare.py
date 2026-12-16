@@ -20,9 +20,42 @@ PUBLIC_SYMBOLS = (
 
 
 def available(api):
-    return all(callable(getattr(api, name, None)) for name in PUBLIC_SYMBOLS) and all(
-        callable(getattr(getattr(api, 'SessionDB', None), name, None))
-        for name in ('get_session', 'resolve_resume_session_id', 'get_compression_chain', 'get_compression_lineage'))
+    return all(callable(getattr(api, name, None)) for name in PUBLIC_SYMBOLS) and callable(
+        getattr(getattr(api, 'SessionDB', None), 'get_session', None))
+
+
+def _lineage_repo(db):
+    return getattr(getattr(db, '_store', None), 'lineage', None)
+
+
+def _resolve_resume_session_id(db, session_id):
+    legacy = getattr(db, 'resolve_resume_session_id', None)
+    if callable(legacy):
+        return str(legacy(session_id))
+    resolve = getattr(_lineage_repo(db), 'resolve_resume_target', None)
+    if not callable(resolve):
+        raise RequestError(428, 'attachment_feature_unavailable')
+    return str(resolve(session_id))
+
+
+def _get_compression_chain(db, session_id):
+    legacy = getattr(db, 'get_compression_chain', None)
+    if callable(legacy):
+        return [str(sid) for sid in legacy(session_id)]
+    chain = getattr(_lineage_repo(db), 'chain', None)
+    if not callable(chain):
+        raise RequestError(428, 'attachment_feature_unavailable')
+    return [str(sid) for sid in chain(session_id)]
+
+
+def _get_compression_lineage(db, session_id):
+    legacy = getattr(db, 'get_compression_lineage', None)
+    if callable(legacy):
+        return [str(sid) for sid in legacy(session_id)]
+    lineage = getattr(_lineage_repo(db), 'lineage', None)
+    if not callable(lineage):
+        raise RequestError(428, 'attachment_feature_unavailable')
+    return [str(sid) for sid in lineage(session_id)]
 
 
 class FileRuntime:
@@ -60,9 +93,9 @@ class FileRuntime:
         with self.session_db(profile) as db:
             if not db.get_session(session_id):
                 raise RequestError(404, 'attachment_not_found')
-            resolved = db.resolve_resume_session_id(session_id)
+            resolved = _resolve_resume_session_id(db, session_id)
             # The resume resolver can also walk non-compression descendants. They never inherit a grant.
-            if resolved not in db.get_compression_chain(session_id):
+            if resolved not in _get_compression_chain(db, session_id):
                 raise RequestError(404, 'attachment_not_found')
             return resolved
 
@@ -71,8 +104,8 @@ class FileRuntime:
         with self.session_db(profile) as db:
             if not db.get_session(session_id):
                 raise RequestError(404, 'attachment_not_found')
-            return [sid for sid in db.get_compression_lineage(session_id)
-                    if session_id in db.get_compression_chain(sid)]
+            return [sid for sid in _get_compression_lineage(db, session_id)
+                    if session_id in _get_compression_chain(db, sid)]
 
     def issue_grant(self, file_id, conversation, profile, session_key, session_id):
         self.resolve_session(profile, session_id)
@@ -82,9 +115,9 @@ class FileRuntime:
         identifier(session_id)
         with self.session_db(profile) as db:
             if db.get_session(session_id):
-                chain = db.get_compression_chain(session_id)
-                sessions = [sid for sid in db.get_compression_lineage(session_id)
-                            if sid in chain or session_id in db.get_compression_chain(sid)]
+                chain = _get_compression_chain(db, session_id)
+                sessions = [sid for sid in _get_compression_lineage(db, session_id)
+                            if sid in chain or session_id in _get_compression_chain(db, sid)]
             else:
                 sessions = [session_id]
         for sid in sessions:
