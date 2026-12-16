@@ -279,6 +279,24 @@ def _pairs(names):
     return [(n, n) if isinstance(n, str) else n for n in names]
 
 
+# Hermes 1.x renamed these two public helpers by dropping the leading underscore.
+# Resolve either spelling so the same plugin works on older and newer cores.
+_SYMBOL_ALIASES = {
+    ("tools.skills_tool", "_find_all_skills"): ("find_all_skills",),
+    ("tools.skills_tool", "_sort_skills"): ("sort_skills",),
+}
+
+
+def _symbol(module, module_path, src):
+    value = getattr(module, src, None)
+    if value is None:
+        for alt in _SYMBOL_ALIASES.get((module_path, src), ()):
+            value = getattr(module, alt, None)
+            if value is not None:
+                break
+    return value
+
+
 REQUIRED = tuple(dst for _module, names in SPEC for _src, dst in _pairs(names))
 OPTIONAL = tuple(dst for _module, names in OPTIONAL_SPEC for _src, dst in _pairs(names))
 
@@ -309,7 +327,7 @@ def load() -> types.SimpleNamespace:
         except Exception as exc:  # ImportError 뿐 아니라 초기화 실패도 잡는다
             raise MissingHermesApi(f"{module_path} cannot be imported: {exc!r}") from exc
         for src, dst in _pairs(names):
-            value = getattr(module, src, None)
+            value = _symbol(module, module_path, src)
             if value is None:
                 missing.append(f"{module_path}.{src}")
             resolved[dst] = value
@@ -324,7 +342,7 @@ def load() -> types.SimpleNamespace:
             # 모듈 자체가 없는 구버전 Hermes. 이 기능만 끄고 계속한다.
             module = None
         for src, dst in _pairs(names):
-            resolved[dst] = getattr(module, src, None) if module is not None else None
+            resolved[dst] = _symbol(module, module_path, src) if module is not None else None
 
     # Lazy wrapper: importing gateway.run inside the plugin-loader thread deadlocks
     # on some Hermes 1.x gateways until the loader timeout; resolve on first use.
