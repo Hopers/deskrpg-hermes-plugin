@@ -256,7 +256,7 @@ OPTIONAL_SPEC = (
     ("tools.mcp_tool_lifecycle", ("_stop_mcp_loop_if_idle", "shutdown_mcp_servers")),
     ("tools.mcp_tool_agent", ("reprobe_tool_availability",)),
     ("tools.registry", (("registry", "mcp_registry"),)),
-    ("gateway.run", ("_profile_runtime_scope",)),
+    # ("gateway.run", ("_profile_runtime_scope",)),  # lazy-loaded below (Hermes 1.x loader-thread deadlock)
     ("hermes_cli.mcp_catalog", (
         ("list_catalog", "mcp_list_catalog"), ("get_entry", "mcp_get_catalog_entry"),
         ("card_install_config", "mcp_card_install_config"),
@@ -325,5 +325,13 @@ def load() -> types.SimpleNamespace:
             module = None
         for src, dst in _pairs(names):
             resolved[dst] = getattr(module, src, None) if module is not None else None
+
+    # Lazy wrapper: importing gateway.run inside the plugin-loader thread deadlocks
+    # on some Hermes 1.x gateways until the loader timeout; resolve on first use.
+    if not resolved.get("_profile_runtime_scope"):
+        def _profile_runtime_scope(*args, **kwargs):
+            from gateway.run import _profile_runtime_scope as _impl
+            return _impl(*args, **kwargs)
+        resolved["_profile_runtime_scope"] = _profile_runtime_scope
 
     return types.SimpleNamespace(**resolved)
