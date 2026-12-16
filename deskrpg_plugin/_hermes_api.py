@@ -287,6 +287,24 @@ _SYMBOL_ALIASES = {
 }
 
 
+_MODULE_ALIASES = {
+    "tools.mcp_tool_loop": ("tools.mcp.runtime",),
+    "tools.mcp_tool_lifecycle": ("tools.mcp.runtime",),
+}
+
+
+def _import_with_aliases(module_path):
+    last_exc = None
+    for candidate in (module_path, *_MODULE_ALIASES.get(module_path, ())):
+        try:
+            return importlib.import_module(candidate)
+        except Exception as exc:
+            last_exc = exc
+    if last_exc is not None:
+        raise last_exc
+    raise ImportError(module_path)
+
+
 def _symbol(module, module_path, src):
     value = getattr(module, src, None)
     if value is None:
@@ -323,7 +341,7 @@ def load() -> types.SimpleNamespace:
     missing = []
     for module_path, names in SPEC:
         try:
-            module = importlib.import_module(module_path)
+            module = _import_with_aliases(module_path)
         except Exception as exc:  # ImportError 뿐 아니라 초기화 실패도 잡는다
             raise MissingHermesApi(f"{module_path} cannot be imported: {exc!r}") from exc
         for src, dst in _pairs(names):
@@ -337,12 +355,21 @@ def load() -> types.SimpleNamespace:
 
     for module_path, names in OPTIONAL_SPEC:
         try:
-            module = importlib.import_module(module_path)
+            module = _import_with_aliases(module_path)
         except Exception:
             # 모듈 자체가 없는 구버전 Hermes. 이 기능만 끄고 계속한다.
             module = None
         for src, dst in _pairs(names):
             resolved[dst] = _symbol(module, module_path, src) if module is not None else None
+
+    # Hermes 1.x removed the in-tree MCP catalog. Keep the connector admin surface
+    # available with an empty catalog; servers can still be added/edited by URL.
+    if resolved.get("mcp_list_catalog") is None:
+        resolved["mcp_list_catalog"] = lambda: []
+    if resolved.get("mcp_get_catalog_entry") is None:
+        resolved["mcp_get_catalog_entry"] = lambda _name: None
+    if resolved.get("mcp_card_install_config") is None:
+        resolved["mcp_card_install_config"] = lambda _entry: {}
 
     # Lazy wrapper: importing gateway.run inside the plugin-loader thread deadlocks
     # on some Hermes 1.x gateways until the loader timeout; resolve on first use.
